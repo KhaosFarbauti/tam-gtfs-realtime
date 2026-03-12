@@ -1,41 +1,39 @@
 <?php
 declare(strict_types=1);
 
-// Affiche les erreurs
 ini_set('display_errors', '1');
 error_reporting(E_ALL);
 
-// Configuration
 require_once '../config.php';
 
-$cache_dir = __DIR__ . '/cache_graphs';
+$cache_dir      = __DIR__ . '/cache_graphs';
 $cache_lifetime = 600; // 10 minutes
 
 if (!is_dir($cache_dir)) {
     mkdir($cache_dir, 0755, true);
 }
 
-// Route ID sécurisé
 $route_id = strip_tags(filter_input(INPUT_GET, 'route_id', FILTER_UNSAFE_RAW));
 if (!$route_id) {
     afficherMessageErreur("Parametre 'route_id' manquant.");
 }
 
-// Fichier cache
-$cache_key = md5($route_id);
-$cache_file = "$cache_dir/{$cache_key}.png";
+$cache_key  = md5($route_id);
+$cache_file = "$cache_dir/{$cache_key}.svg";
 
-// Si cache valide, on le sert directement
 if (file_exists($cache_file) && (time() - filemtime($cache_file)) < $cache_lifetime) {
-    header('Content-Type: image/png');
+    header('Content-Type: image/svg+xml');
     readfile($cache_file);
     exit;
 }
 
 try {
-    $pdo = new PDO("mysql:host=" . DB_SERVERNAME . ";dbname=" . DB_NAME, DB_USERNAME, DB_PASSWORD, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
-    ]);
+    $pdo = new PDO(
+        "mysql:host=" . DB_SERVERNAME . ";dbname=" . DB_NAME . ";charset=utf8",
+        DB_USERNAME,
+        DB_PASSWORD,
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+    );
 } catch (PDOException $e) {
     afficherMessageErreur("Erreur de connexion BDD.");
 }
@@ -48,80 +46,86 @@ $query = $pdo->prepare("
     ORDER BY hour ASC
 ");
 $query->execute(['route_id' => $route_id]);
-$data = $query->fetchAll(PDO::FETCH_ASSOC);
+$rows = $query->fetchAll(PDO::FETCH_ASSOC);
 
-if (empty($data)) {
+if (empty($rows)) {
     afficherMessageErreur("Aucune donnee disponible");
 }
 
-$hours = array_column($data, 'hour');
-$avg_delays = array_column($data, 'avg_delay');
+$byHour = array_fill(0, 24, 0.0);
+foreach ($rows as $row) {
+    $byHour[(int)$row['hour']] = (float)$row['avg_delay'];
+}
 
-// Paramètres du graphique
-$width = 800;
-$height = 400;
-$marge = 50;
-$barWidth = 20;
+$svgW   = 820;
+$svgH   = 400;
+$padL   = 55;
+$padR   = 20;
+$padT   = 45;
+$padB   = 45;
+$chartW = $svgW - $padL - $padR;
+$chartH = $svgH - $padT - $padB;
 
-$img = imagecreatetruecolor($width, $height);
+$maxDelay = max($byHour);
+$maxY     = $maxDelay > 0 ? (int)(ceil($maxDelay / 10) * 10) : 10;
+$stepX    = $chartW / 24;
+$barW     = max(4, (int)($stepX * 0.55));
 
-// Couleurs
-$white = imagecolorallocate($img, 255, 255, 255);
-$blue = imagecolorallocate($img, 0, 102, 204);
-$black = imagecolorallocate($img, 0, 0, 0);
-$gray = imagecolorallocate($img, 200, 200, 200);
+$yPos = fn(float $val): float => $padT + $chartH - ($val / $maxY * $chartH);
 
-// Fond
-imagefill($img, 0, 0, $white);
+ob_start();
+$titleRoute = htmlspecialchars($route_id, ENT_XML1);
+echo "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$svgW\" height=\"$svgH\" style=\"font-family:sans-serif;background:#fff\">\n";
+echo "  <text x=\"410\" y=\"20\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"bold\" fill=\"#222\">Retard moyen par heure — ligne $titleRoute (en secondes)</text>\n";
+
+// Grille + labels axe Y
+for ($i = 0; $i <= $maxY; $i += 10) {
+    $y = $yPos((float)$i);
+    printf("  <line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" stroke=\"#e0e0e0\" stroke-width=\"1\"/>\n", $padL, $y, $svgW - $padR, $y);
+    printf("  <text x=\"%d\" y=\"%.1f\" text-anchor=\"end\" font-size=\"11\" fill=\"#555\">%d</text>\n", $padL - 5, $y + 4, $i);
+}
 
 // Axes
-imageline($img, $marge, $height - $marge, $width - $marge, $height - $marge, $black);
-imageline($img, $marge, $marge, $marge, $height - $marge, $black);
+printf("  <line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"#333\" stroke-width=\"1.5\"/>\n", $padL, $padT, $padL, $padT + $chartH);
+printf("  <line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"#333\" stroke-width=\"1.5\"/>\n", $padL, $padT + $chartH, $svgW - $padR, $padT + $chartH);
 
-// Échelle Y
-$maxDelay = max($avg_delays);
-$maxY = ceil($maxDelay / 10) * 10;
-$scaleY = ($height - 2 * $marge) / $maxY;
-
-for ($i = 0; $i <= $maxY; $i += 10) {
-    $y = $height - $marge - ($i * $scaleY);
-    imageline($img, $marge, (int)$y, $width - $marge, (int)$y, $gray);
-    imagestring($img, 2, 10, (int)($y - 6), "$i", $black);
-}
-
-// Barres
-$stepX = ($width - 2 * $marge) / 24;
-
+// Barres + labels axe X
 for ($h = 0; $h < 24; $h++) {
-    $x = $marge + $h * $stepX;
-    $index = array_search($h, $hours);
-    $val = $index !== false ? $avg_delays[$index] : 0;
-    $barHeight = $val * $scaleY;
-    imagefilledrectangle($img, (int)($x - $barWidth / 2), $height - $marge, (int)($x + $barWidth / 2), (int)($height - $marge - $barHeight), $blue);
-    imagestring($img, 2, (int)$x - 8, $height - $marge + 4, str_pad((string)$h, 2, '0', STR_PAD_LEFT), $black);
+    $val    = $byHour[$h];
+    $cx     = $padL + $h * $stepX + $stepX / 2;
+    $barH   = $val / $maxY * $chartH;
+    $barTop = $padT + $chartH - $barH;
+    $xBar   = $cx - $barW / 2;
+
+    // Couleur : bleu clair → bleu foncé selon intensité
+    $ratio = $maxDelay > 0 ? $val / $maxDelay : 0;
+    $g     = (int)(153 - 102 * $ratio);
+    $b     = (int)(255 - 102 * $ratio);
+    $color = "rgb(0,$g,$b)";
+
+    if ($val > 0) {
+        printf("  <rect x=\"%.1f\" y=\"%.1f\" width=\"%d\" height=\"%.1f\" fill=\"%s\" rx=\"2\"/>\n", $xBar, $barTop, $barW, $barH, $color);
+        if ($barH > 14) {
+            printf("  <text x=\"%.1f\" y=\"%.1f\" text-anchor=\"middle\" font-size=\"9\" fill=\"#fff\">%d</text>\n", $cx, $barTop + 11, (int)$val);
+        }
+    }
+
+    printf("  <text x=\"%.1f\" y=\"%d\" text-anchor=\"middle\" font-size=\"11\" fill=\"#555\">%02d</text>\n", $cx, $padT + $chartH + 16, $h);
 }
 
-// Légende
-imagestring($img, 3, ($width / 2) - 120, $marge - 25, "Retard moyen par heure - ligne $route_id (sec)", $black);
+echo "</svg>\n";
+$svg = ob_get_clean();
 
-// Sauvegarde + sortie
-imagepng($img, $cache_file);
-imagedestroy($img);
-
-header('Content-Type: image/png');
-readfile($cache_file);
+file_put_contents($cache_file, $svg);
+header('Content-Type: image/svg+xml');
+echo $svg;
 exit;
 
-// Fonction pour afficher un message image si erreur
 function afficherMessageErreur(string $message): void {
-    $width = 600; $height = 200;
-    $img = imagecreatetruecolor($width, $height);
-    $white = imagecolorallocate($img, 255, 255, 255);
-    $red = imagecolorallocate($img, 200, 0, 0);
-    imagefill($img, 0, 0, $white);
-    imagestring($img, 5, 20, $height / 2 - 10, $message, $red);
-    header('Content-Type: image/png');
-    imagepng($img);
-    imagedestroy($img);
+    $msg = htmlspecialchars($message, ENT_XML1);
+    header('Content-Type: image/svg+xml');
+    echo "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"200\" style=\"background:#fff\">"
+       . "<text x=\"20\" y=\"100\" font-size=\"16\" fill=\"#c00\" font-family=\"sans-serif\">$msg</text>"
+       . "</svg>";
     exit;
 }

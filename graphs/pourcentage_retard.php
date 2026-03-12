@@ -1,120 +1,127 @@
 <?php
 include '../config.php';
 
-$cache_dir = __DIR__ . '/cache_graphs';
-$cache_lifetime = 600; // 10 minutes
+$cache_dir      = __DIR__ . '/cache_graphs';
+$cache_lifetime = 600;
 
-if (!file_exists($cache_dir)) {
+if (!is_dir($cache_dir)) {
     mkdir($cache_dir, 0755, true);
 }
 
-$cache_key = md5("pourcentage");
-$cache_file = "$cache_dir/$cache_key.png";
+$cache_file = "$cache_dir/" . md5("pourcentage") . ".svg";
 
 if (file_exists($cache_file) && (time() - filemtime($cache_file)) < $cache_lifetime) {
-    // Sert l'image en cache
-    header('Content-Type: image/png');
+    header('Content-Type: image/svg+xml');
     readfile($cache_file);
-} else {
-
-$host = DB_SERVERNAME;
-$user = DB_USERNAME;
-$password = DB_PASSWORD;
-$dbname = DB_NAME;
+    exit;
+}
 
 try {
-    $pdo = new PDO("mysql:host=$host;dbname=$dbname", $user, $password);
+    $pdo = new PDO(
+        "mysql:host=" . DB_SERVERNAME . ";dbname=" . DB_NAME . ";charset=utf8",
+        DB_USERNAME, DB_PASSWORD,
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+    );
 } catch (PDOException $e) {
-    die("Erreur de connexion : " . $e->getMessage());
+    afficherMessageErreur("Erreur de connexion BDD.");
 }
 
-// Récupération des données
-$query = $pdo->query("SELECT recorded_at, total_retard, total_lignes, delay_moyen FROM etat_global WHERE recorded_at >= NOW() - INTERVAL 7 DAY ORDER BY recorded_at ASC");
-$data = $query->fetchAll(PDO::FETCH_ASSOC);
+$rows = $pdo->query("
+    SELECT recorded_at, total_retard, total_lignes
+    FROM etat_global
+    WHERE recorded_at >= NOW() - INTERVAL 7 DAY
+    ORDER BY recorded_at ASC
+")->fetchAll(PDO::FETCH_ASSOC);
 
-// Vérifier si des données sont récupérées
-if (empty($data)) {
-    die("Aucune donnée disponible pour les 7 derniers jours.");
+if (empty($rows)) {
+    afficherMessageErreur("Aucune donnée disponible pour les 7 derniers jours.");
 }
 
-// Extraction des mesures et des timestamps
-$timestamps = array_column($data, 'recorded_at');
-$mesures = array_column($data, 'total_retard');
-$mesures2 = array_column($data, 'total_lignes');
+// Calcul des ratios — on ignore les mesures où total_lignes = 0
+$points = [];
+foreach ($rows as $row) {
+    if ((int)$row['total_lignes'] === 0) continue;
+    $points[] = [
+        'ts'    => strtotime($row['recorded_at']),
+        'ratio' => (float)$row['total_retard'] / (float)$row['total_lignes'],
+    ];
+}
 
+if (empty($points)) {
+    afficherMessageErreur("Aucune donnée valide (total_lignes = 0 sur toute la période).");
+}
 
-// Calcul du ratio mesure / mesure2
-$ratios = array_map(function ($m, $m2) {
-    return $m2 != 0 ? $m / $m2 : null; // Éviter la division par zéro
-}, $mesures, $mesures2);
+// Fenêtre temporelle fixe : exactement 7 jours jusqu'à maintenant
+$tsEnd   = time();
+$tsStart = $tsEnd - 7 * 24 * 3600;
+$tSpan   = $tsEnd - $tsStart; // toujours 604 800 s
 
-// Filtrer les valeurs nulles pour le ratio (cas où mesure2 = 0)
-$validRatios = array_filter($ratios, fn($r) => $r !== null);
-$minRatio = min($validRatios);
-$maxRatio = max($validRatios);
+$ratios   = array_column($points, 'ratio');
+$minRatio = min($ratios);
+$maxRatio = max($ratios);
+$spread   = $maxRatio - $minRatio ?: 1.0;
 
-// Paramètres du graphique
-$width = 1000;
-$height = 600;
-$marge = 50;
-$img = imagecreate($width, $height);
+// ── SVG ────────────────────────────────────────────────────────────────────
+$svgW   = 1000; $svgH   = 600;
+$padL   = 60;   $padR   = 20;
+$padT   = 45;   $padB   = 55;
+$chartW = $svgW - $padL - $padR;
+$chartH = $svgH - $padT - $padB;
 
-// Couleurs
-$background = imagecolorallocate($img, 255, 255, 255);
-$lineColor = imagecolorallocate($img, 0, 0, 255); // Couleur pour le ratio
-$textColor = imagecolorallocate($img, 0, 0, 0);
-$gridColor = imagecolorallocate($img, 200, 200, 200);
+// Convertit un timestamp en coordonnée X (position temporelle réelle)
+$xPos = fn(int $ts): float => $padL + (($ts - $tsStart) / $tSpan) * $chartW;
+$yPos = fn(float $v): float => $padT + $chartH - (($v - $minRatio) / $spread * $chartH);
 
-// Dessiner le fond
-imagefill($img, 0, 0, $background);
+ob_start();
+echo "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$svgW\" height=\"$svgH\" style=\"font-family:sans-serif;background:#fff\">\n";
+echo "  <text x=\"500\" y=\"22\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"bold\" fill=\"#0066cc\">% de bus/tram en retard — 7 derniers jours</text>\n";
+
+// Grille + axe Y (graduations tous les 10 %)
+$gradStep = 0.1;
+for ($v = floor($minRatio / $gradStep) * $gradStep; $v <= $maxRatio + $gradStep / 2; $v += $gradStep) {
+    $y = $yPos($v);
+    if ($y < $padT - 1 || $y > $padT + $chartH + 1) continue;
+    printf("  <line x1=\"%d\" y1=\"%.1f\" x2=\"%d\" y2=\"%.1f\" stroke=\"#e8e8e8\" stroke-width=\"1\"/>\n", $padL, $y, $svgW - $padR, $y);
+    printf("  <text x=\"%d\" y=\"%.1f\" text-anchor=\"end\" font-size=\"11\" fill=\"#555\">%d%%</text>\n", $padL - 4, $y + 4, (int)round($v * 100));
+}
 
 // Axes
-imageline($img, $marge, $height - $marge, $width - $marge, $height - $marge, $textColor); // Axe X
-imageline($img, $marge, $height - $marge, $marge, $marge, $textColor); // Axe Y
+printf("  <line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"#333\" stroke-width=\"1.5\"/>\n", $padL, $padT, $padL, $padT + $chartH);
+printf("  <line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"#333\" stroke-width=\"1.5\"/>\n", $padL, $padT + $chartH, $svgW - $padR, $padT + $chartH);
 
-// Échelles
-$nbPoints = count($ratios);
-$stepX = ($width - 2 * $marge) / ($nbPoints - 1);
-$stepY = ($height - 2 * $marge) / ($maxRatio - $minRatio);
-
-// Grille et annotations pour l'axe Y (en pourcentage)
-for ($i = 0; $i <= $maxRatio; $i += 0.1) { // Graduation tous les 0.1
-    $y = $height - $marge - $i * $stepY;
-    imageline($img, $marge, $y, $width - $marge, $y, $gridColor);
-    $percentage = intval($i * 100); // Convertir en pourcentage
-    imagestring($img, 2, 5, $y - 6, "$percentage%", $textColor);
+// Lignes verticales + labels par jour (J-7 → aujourd'hui)
+for ($d = 0; $d <= 7; $d++) {
+    $ts    = $tsEnd - (7 - $d) * 86400;
+    // Aligner sur minuit
+    $ts    = mktime(0, 0, 0, (int)date('m', $ts), (int)date('d', $ts), (int)date('Y', $ts));
+    if ($ts < $tsStart || $ts > $tsEnd) continue;
+    $x     = $xPos($ts);
+    $label = date('d/m', $ts);
+    printf("  <line x1=\"%.1f\" y1=\"%d\" x2=\"%.1f\" y2=\"%d\" stroke=\"#d0d0d0\" stroke-width=\"1\" stroke-dasharray=\"4,3\"/>\n",
+        $x, $padT, $x, $padT + $chartH);
+    printf("  <text x=\"%.1f\" y=\"%d\" text-anchor=\"middle\" font-size=\"11\" fill=\"#555\">%s</text>\n",
+        $x, $padT + $chartH + 18, $label);
 }
 
-// Annotations pour l'axe X
-for ($i = 0; $i < $nbPoints; $i++) {
-    $x = $marge + $i * $stepX;
-    if ($i % max(1, floor($nbPoints / 10)) == 0) {
-        $formattedDate = date('d/m H:i', strtotime($timestamps[$i]));
-        imagestring($img, 2, $x - 20, $height - $marge + 5, $formattedDate, $textColor);
-        imageline($img, $x, $height - $marge, $x, $marge, $gridColor); // Ligne de grille verticale
-    }
+// Courbe : un seul <polyline> positionné temporellement
+$polyPoints = [];
+foreach ($points as $pt) {
+    $polyPoints[] = sprintf("%.1f,%.1f", $xPos($pt['ts']), $yPos($pt['ratio']));
 }
+echo "  <polyline points=\"" . implode(' ', $polyPoints) . "\" fill=\"none\" stroke=\"#0066cc\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/>\n";
 
-// Tracer la courbe du ratio mesure / mesure2
-for ($i = 0; $i < $nbPoints - 1; $i++) {
-    if ($ratios[$i] !== null && $ratios[$i + 1] !== null) { // Sauter les points où mesure2 = 0
-        $x1 = $marge + $i * $stepX;
-        $y1 = $height - $marge - ($ratios[$i] - $minRatio) * $stepY;
-        $x2 = $marge + ($i + 1) * $stepX;
-        $y2 = $height - $marge - ($ratios[$i + 1] - $minRatio) * $stepY;
-        imageline($img, $x1, $y1, $x2, $y2, $lineColor);
-    }
+echo "</svg>\n";
+$svg = ob_get_clean();
+
+file_put_contents($cache_file, $svg);
+header('Content-Type: image/svg+xml');
+echo $svg;
+exit;
+
+function afficherMessageErreur(string $message): void {
+    $msg = htmlspecialchars($message, ENT_XML1);
+    header('Content-Type: image/svg+xml');
+    echo "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"600\" height=\"200\" style=\"background:#fff\">"
+       . "<text x=\"20\" y=\"100\" font-size=\"16\" fill=\"#c00\" font-family=\"sans-serif\">$msg</text></svg>";
+    exit;
 }
-
-// Légende
-imagestring($img, 3, $width / 2 - 50, $marge - 20, "% de bus/tram en retard sur les 7 derniers jours", $lineColor);
-
-imagepng($img, $cache_file);
-imagedestroy($img);
-
-// Affichage de l'image
-header('Content-Type: image/png');
-readfile($cache_file);
-}
-
-?>

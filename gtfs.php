@@ -84,14 +84,47 @@ function loadStops($filename) {
 $routes = loadRoutes(__DIR__ .'/gtfs_extract/routes.txt');
 $stops = loadStops(__DIR__ .'/gtfs_extract/stops.txt');
 
+function fetchUrl($url, $timeoutSeconds = 10) {
+    $context = stream_context_create([
+        'http'  => ['timeout' => $timeoutSeconds, 'ignore_errors' => true],
+        'https' => ['timeout' => $timeoutSeconds, 'ignore_errors' => true],
+    ]);
+
+    set_error_handler(function() {});
+    $rawData = file_get_contents($url, false, $context);
+    restore_error_handler();
+
+    if ($rawData === false) {
+        $error = error_get_last();
+        $reason = $error ? $error['message'] : 'raison inconnue';
+        throw new RuntimeException("Impossible de joindre l'URL « $url » : $reason");
+    }
+
+    if (empty($rawData)) {
+        throw new RuntimeException("La réponse de « $url » est vide.");
+    }
+
+    if (!empty($http_response_header)) {
+        $statusLine = $http_response_header[0] ?? '';
+        if (preg_match('#HTTP/\S+\s+(\d+)#', $statusLine, $matches)) {
+            $statusCode = (int) $matches[1];
+            if ($statusCode < 200 || $statusCode >= 300) {
+                throw new RuntimeException("L'URL « $url » a retourné le code HTTP $statusCode.");
+            }
+        }
+    }
+
+    return $rawData;
+}
+
 function getDelays() {
     global $routes, $stops;
     $url = GTFS_RT_URL_DELAYS;
 
-    $rawData = file_get_contents($url);
-
-    if ($rawData === FALSE) {
-        echo "<p>Erreur : impossible de récupérer les données du flux GTFS-RT.</p>";
+    try {
+        $rawData = fetchUrl($url);
+    } catch (RuntimeException $e) {
+        echo "<p>Erreur réseau (retards) : " . htmlspecialchars($e->getMessage()) . "</p>";
         return [];
     }
 
@@ -188,10 +221,10 @@ function getDelays() {
 function getServiceAlerts() {
     $url = GTFS_RT_URL_ALERTS;
 
-    $rawData = file_get_contents($url);
-
-    if ($rawData === FALSE) {
-        echo "<p>Erreur : impossible de récupérer les données du flux GTFS-RT.</p>";
+    try {
+        $rawData = fetchUrl($url);
+    } catch (RuntimeException $e) {
+        echo "<p>Erreur réseau (alertes) : " . htmlspecialchars($e->getMessage()) . "</p>";
         return [];
     }
 
