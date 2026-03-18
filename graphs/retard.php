@@ -42,6 +42,7 @@ $query = $pdo->prepare("
     SELECT HOUR(recorded_at) AS hour, AVG(retard) AS avg_delay
     FROM historisation
     WHERE route_id = :route_id
+		AND recorded_at >= DATE_SUB(NOW(), INTERVAL 2 MONTH)
     GROUP BY HOUR(recorded_at)
     ORDER BY hour ASC
 ");

@@ -29,6 +29,7 @@ try {
 $rows = $pdo->query("
     SELECT HOUR(recorded_at) AS hour, AVG(delay_moyen) AS avg_delay
     FROM etat_global
+	WHERE recorded_at >= DATE_SUB(NOW(), INTERVAL 2 MONTH)
     GROUP BY HOUR(recorded_at)
     ORDER BY hour ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
