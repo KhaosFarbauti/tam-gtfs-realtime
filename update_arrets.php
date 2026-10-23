@@ -1,6 +1,6 @@
 <?php
 
-$url = 'https://data.montpellier3m.fr/GTFS/Urbain/GTFS.zip'; // URL du fichier GTFS TaM
+$url = 'https://gtfsproxy.e-tam.fr/COMMON/GTFS.zip'; // URL du fichier GTFS TaM
 $zipFile = 'GTFS.zip';
 $extractDir = __DIR__ . '/gtfs_extract';
 

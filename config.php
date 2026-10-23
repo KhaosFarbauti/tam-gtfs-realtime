@@ -1,7 +1,7 @@
 <?php
 // URL de l'API GTFS-RT pour TaM
-define('GTFS_RT_URL_DELAYS', 'https://data.montpellier3m.fr/GTFS/Urbain/TripUpdate.pb');
-define('GTFS_RT_URL_ALERTS', 'https://data.montpellier3m.fr/GTFS/Urbain/Alert.pb');
+define('GTFS_RT_URL_DELAYS', 'https://gtfsproxy.e-tam.fr/COMMON/TripUpdate.pb');
+define('GTFS_RT_URL_ALERTS', 'https://gtfsproxy.e-tam.fr/COMMON/Alert.pb');
 // BDD
 define('DB_SERVERNAME', 'localhost');
 define('DB_USERNAME', 'dbuser');
