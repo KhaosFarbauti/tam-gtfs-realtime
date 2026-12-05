@@ -1,0 +1,5 @@
+<IfModule mod_authz_core.c>
+    <FilesMatch "\.(pb|fail|tmp)$">
+        Require all denied
+    </FilesMatch>
+</IfModule>
